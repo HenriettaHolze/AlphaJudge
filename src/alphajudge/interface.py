@@ -16,6 +16,7 @@ from .biophysics import (
     shape_complementarity as _scasa_sc,
 )
 from .docking_scores import D0, PDOCKQ, PDOCKQ2
+from .contact_probs import summarize_contact_prob_block
 from .geometry import (
     CHARGED_RES,
     HYDROPHOBIC_RES,
@@ -37,6 +38,7 @@ class Interface:
         if not self.chain1 or not self.chain2:
             # pae_matrix is already a numpy array for memory efficiency
             self._pae = self.c.conf.pae_matrix
+            self._contact_prob = self.c.conf.contact_prob_matrix
             self._rim = self.c._res_index_map
             self._cid = self.c._chain_indices_by_id
             self._cid1_id = ""
@@ -51,6 +53,7 @@ class Interface:
 
         # pae_matrix is already a numpy array for memory efficiency
         self._pae = self.c.conf.pae_matrix
+        self._contact_prob = self.c.conf.contact_prob_matrix
         self._rim = self.c._res_index_map
         self._cid = self.c._chain_indices_by_id
 
@@ -173,6 +176,57 @@ class Interface:
         a = _lis_dir(self._idx1, self._idx2)
         b = _lis_dir(self._idx2, self._idx1)
         return float(0.5 * (a + b))
+
+    def clis(self) -> float:
+        """
+        Contact-restricted LIS (cLIS): the LIS PAE transform averaged only over
+        residue pairs that are also in direct physical contact (representative
+        atom, CB-else-CA, within contact_thresh; default Cβ-Cβ <= 8 A). Both
+        chain directions are scored separately and averaged, mirroring lis().
+        Returns 0.0 when no contacts or no valid PAE pairs.
+        """
+        if not self._pairs:
+            return 0.0
+        ab: list[float] = []
+        ba: list[float] = []
+        for r1, r2 in self._pairs:
+            i = self._rim.get((r1.get_parent().id, r1.id))
+            j = self._rim.get((r2.get_parent().id, r2.id))
+            if i is None or j is None:
+                continue
+            p_ab = float(self._pae[i, j])
+            p_ba = float(self._pae[j, i])
+            if p_ab < 12.0:
+                ab.append((12.0 - p_ab) / 12.0)
+            if p_ba < 12.0:
+                ba.append((12.0 - p_ba) / 12.0)
+        a = float(np.mean(ab)) if ab else 0.0
+        b = float(np.mean(ba)) if ba else 0.0
+        return float(0.5 * (a + b))
+
+    def ilis(self) -> float:
+        """
+        Integrated LIS (iLIS = sqrt(LIS * cLIS); Kim et al., AFM-LIS). The
+        geometric mean forces the score to 0 unless the interface has both broad
+        PAE confidence (LIS) and confident direct contacts (cLIS).
+        """
+        lis = self.lis()
+        clis = self.clis()
+        if lis <= 0.0 or clis <= 0.0:
+            return 0.0
+        return float(math.sqrt(lis * clis))
+
+    @cached_property
+    def contact_probability_scores(self) -> tuple[float, float]:
+        return summarize_contact_prob_block(self._contact_prob, self._idx1, self._idx2)
+
+    @cached_property
+    def contact_prob_max(self) -> float:
+        return self.contact_probability_scores[0]
+
+    @cached_property
+    def contact_prob_top10_mean(self) -> float:
+        return self.contact_probability_scores[1]
 
     @property
     def polar(self) -> float:

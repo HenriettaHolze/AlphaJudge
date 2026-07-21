@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import logging
 
+from .report import generate_aggregate_report
 from .runner import process_many
 
 
@@ -46,26 +47,63 @@ def main() -> None:
         default=1,
         help="Number of processes to use across run directories (0 = all available cores)",
     )
+    report_group = p.add_mutually_exclusive_group()
+    report_group.add_argument(
+        "--report",
+        dest="report",
+        action="store_true",
+        help="Write an RCSB-style report.pdf next to each per-run interfaces.csv "
+             "(default on for single-run scoring, off when --summary is used).",
+    )
+    report_group.add_argument(
+        "--no-report",
+        dest="report",
+        action="store_false",
+        help="Skip per-run report.pdf generation.",
+    )
+    p.set_defaults(report=None)
+    p.add_argument(
+        "--aggregate_report",
+        default=None,
+        help="If set, write an aggregate validation PDF to this path. "
+             "Reads the --summary CSV after scoring.",
+    )
     args = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s:%(message)s")
-    if args.paths:
-        process_many(
-            args.paths,
-            args.contact_thresh,
-            args.pae_filter,
-            args.models_to_analyse,
-            recursive=args.recursive,
-            summary_csv=args.summary,
-            cores=args.cores,
-            ipsae_pae_cutoff=args.ipsae_pae_cutoff,
-            force_recompute=args.force_recompute,
-            per_run_csv_name=args.per_run_csv_name,
-            skip_pae_png=args.skip_pae_png,
-            skip_biophysical_scores=args.skip_biophysical_scores,
-            interface_residues=args.interface_residues,
-        )
-    else:
+    if not args.paths:
         p.error("Provide PATHS")
+
+    write_per_run_report = args.report
+    if write_per_run_report is None:
+        write_per_run_report = args.summary is None
+
+    summary_path = process_many(
+        args.paths,
+        args.contact_thresh,
+        args.pae_filter,
+        args.models_to_analyse,
+        recursive=args.recursive,
+        summary_csv=args.summary,
+        cores=args.cores,
+        ipsae_pae_cutoff=args.ipsae_pae_cutoff,
+        force_recompute=args.force_recompute,
+        per_run_csv_name=args.per_run_csv_name,
+        skip_pae_png=args.skip_pae_png,
+        skip_biophysical_scores=args.skip_biophysical_scores,
+        interface_residues=args.interface_residues,
+        write_per_run_report=write_per_run_report,
+    )
+
+    if args.aggregate_report:
+        if not args.summary:
+            p.error("--aggregate_report requires --summary")
+        if summary_path is None:
+            p.error(
+                f"--aggregate_report requested but no summary was written to "
+                f"{args.summary}; refusing to build a report from a possibly "
+                "stale CSV"
+            )
+        generate_aggregate_report(summary_path, out_pdf=args.aggregate_report)
 
 
 if __name__ == "__main__":

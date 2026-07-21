@@ -14,6 +14,8 @@ import numpy as np
 
 from .parsers import pick_parser
 from .complex import Complex
+from .meta_score import interface_meta_score
+from .report import render_pae_png
 
 logger = logging.getLogger(__name__)
 
@@ -22,41 +24,29 @@ def _save_pae_heatmap(
     pae_matrix,
     out_file: Path,
     chain_boundaries: list[float] | None = None,
-    figsize: tuple[int, int] = (10, 10),
+    figsize: tuple[int, int] = (8, 8),
+    model_label: str | None = None,
 ) -> None:
     """
     Save a PAE heatmap PNG for a given residue×residue PAE matrix.
 
-    Optionally draw vertical and horizontal separator lines at positions
-    provided in `chain_boundaries` (typically between different chains).
+    Uses ``alphajudge.report.render_pae_png`` so the standalone PNG matches
+    the in-report PAE page exactly (AlphaFold-DB-like green palette, horizontal
+    "Expected position error (Å)" colour bar, Scored/Aligned residue axes).
+
+    Optionally draws thin grey separator lines at positions provided in
+    ``chain_boundaries`` (between different chains).
     """
+    if pae_matrix is None:
+        return
     try:
-        # pae_matrix is already a numpy array for memory efficiency
-        mtx = pae_matrix if isinstance(pae_matrix, np.ndarray) else np.array(pae_matrix, dtype=float)
-        if mtx.size == 0:
-            logger.warning(f"empty PAE matrix; skipping heatmap for {out_file}")
-            return
-
-        # Ensure parent exists (safe no-op if already exists)
-        out_file.parent.mkdir(parents=True, exist_ok=True)
-
-        fig, ax = plt.subplots(figsize=figsize)
-        im = ax.imshow(mtx, cmap="Greens_r", vmin=0, vmax=30)
-        ax.set_xlabel("Scored residue", fontsize=12)
-        ax.set_ylabel("Aligned residue", fontsize=12)
-        ax.set_title("Predicted Aligned Error (PAE)", fontsize=14, fontweight="bold")
-
-        if chain_boundaries:
-            for b in chain_boundaries:
-                ax.axhline(b, color="black", linewidth=0.5)
-                ax.axvline(b, color="black", linewidth=0.5)
-
-        cbar = fig.colorbar(im, ax=ax)
-        cbar.set_label("Expected position error (Å)", rotation=270, labelpad=20)
-
-        fig.tight_layout()
-        fig.savefig(out_file, dpi=300)
-        plt.close(fig)
+        render_pae_png(
+            out_file,
+            pae_matrix,
+            model_label=model_label,
+            chain_boundaries=chain_boundaries,
+            figsize=figsize,
+        )
         logger.info(f"wrote {out_file}")
     except Exception as e:
         logger.error(f"Could not create PAE heatmap {out_file}: {e}")
@@ -73,7 +63,7 @@ def process(
     skip_pae_png: bool = False,
     skip_biophysical_scores: bool = False,
     interface_residues: bool = False,
-) -> Path:
+) -> Path | None:
     d = Path(directory)
     parser = pick_parser(d)
     run = parser.parse_run(d)
@@ -81,10 +71,16 @@ def process(
     job = d.resolve().name
 
     rows: list[dict] = []
+    # Diagnostics so an empty CSV can be explained rather than written silently.
+    models_processed = 0
+    total_interfaces = 0
+    dropped_by_pae = 0
     for m in models:
         try:
             structure, confidence = run.load_model(m)
             comp = Complex(structure, confidence, contact_thresh, pae_filter, ipsae_pae_cutoff)
+            models_processed += 1
+            total_interfaces += len(comp.interfaces)
 
             global_score = (
                 comp.mpDockQ
@@ -96,14 +92,14 @@ def process(
                 if iface.num_intf_residues == 0:
                     continue
                 if iface.average_interface_pae > pae_filter:
+                    dropped_by_pae += 1
                     continue
                 pd2, _ = iface.pDockQ2()
                 label = (
                     f"{iface.chain1[0].get_parent().id}_{iface.chain2[0].get_parent().id}"
                 )
                 iptm_val = iface.iptm_chainpair if iface.iptm_chainpair is not None else confidence.iptm
-                
-                row_data = {
+                row = {
                     "jobs": job,
                     "model_used": m,
                     "interface": label,
@@ -125,22 +121,27 @@ def process(
                     "interface_hydrophobic": iface.hydrophobic,
                     "interface_charged": iface.charged,
                     "interface_contact_pairs": iface.contact_pairs,
+                    "interface_contact_prob_source": confidence.contact_prob_source or "",
+                    "interface_contact_prob_max": iface.contact_prob_max,
+                    "interface_contact_prob_top10_mean": iface.contact_prob_top10_mean,
                     "interface_score": iface.score_complex,
                     "interface_pDockQ2": pd2,
                     "interface_ipSAE": iface.ipsae(),
                     "interface_LIS": iface.lis(),
+                    "interface_cLIS": iface.clis(),
+                    "interface_iLIS": iface.ilis(),
                 }
                 
                 # Add interface residue lists if requested
                 if interface_residues:
-                    row_data.update({
+                    row.update({
                         "interface_chain1_residues": iface.get_chain1_residues_str(),
                         "interface_chain2_residues": iface.get_chain2_residues_str(),
                     })
                 
                 # Add expensive metrics only if not skipped
                 if not skip_biophysical_scores:
-                    row_data.update({
+                    row.update({
                         "interface_hb": iface.hb,
                         "interface_sb": iface.sb,
                         "interface_ss": iface.ss,
@@ -148,8 +149,9 @@ def process(
                         "interface_area": iface.int_area,
                         "interface_solv_en": iface.int_solv_en,
                     })
-                
-                rows.append(row_data)
+
+                row["interface_meta_score"] = interface_meta_score(row)
+                rows.append(row)
 
             # Compute chain boundaries for separator lines on PAE heatmap
             chain_boundaries: list[float] = []
@@ -177,6 +179,29 @@ def process(
 
     out = d / per_run_csv_name
     out.parent.mkdir(parents=True, exist_ok=True)
+
+    if not rows:
+        # Explain *why* the CSV is empty instead of writing a silent zero-byte file
+        # (see https://github.com/KosinskiLab/AlphaJudge/issues/17). The common case
+        # for heterodimers is that AlphaFold placed the chains without any inter-chain
+        # contact within --contact_thresh, so no interface is detected.
+        if models_processed == 0:
+            reason = "no model could be loaded/processed"
+        elif total_interfaces == 0:
+            reason = (
+                f"no inter-chain contacts within contact_thresh={contact_thresh} A "
+                f"(chains have no detectable interface); try a larger --contact_thresh "
+                f"or check that the model is actually a complex"
+            )
+        elif dropped_by_pae:
+            reason = (
+                f"all {dropped_by_pae} detected interface(s) were filtered out by "
+                f"pae_filter={pae_filter}; try a larger --pae_filter"
+            )
+        else:
+            reason = "all detected interfaces had zero interface residues"
+        logger.warning(f"no interface rows for {job}: {reason}; writing empty {out}")
+
     with out.open("w", newline="") as f:
         if rows:
             w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
@@ -226,6 +251,7 @@ def _process_one_run(
     skip_pae_png: bool,
     skip_biophysical_scores: bool,
     interface_residues: bool,
+    write_per_run_report: bool = False,
 ) -> tuple[str, list[dict]]:
     """
     Worker: process a single run dir (or reuse interfaces.csv) and optionally return rows for aggregation.
@@ -236,13 +262,24 @@ def _process_one_run(
 
     want_summary = summary_csv is not None
 
+    source_dir = str(d.resolve())
+
+    def _stamp(rows: list[dict]) -> list[dict]:
+        """Add an absolute ``source_dir`` to every row so the aggregate report
+        can locate per-run side files (PAE PNGs, etc.) from the summary CSV."""
+        for r in rows:
+            r.setdefault("source_dir", source_dir)
+        return rows
+
     # When building a summary, prefer reusing precomputed interfaces.csv
     if want_summary and existing_csv.exists() and not force_recompute:
         try:
             rows = _read_csv_rows(existing_csv)
             if rows:
                 logger.info(f"reused existing {existing_csv} for aggregation")
-                return (d_str, rows)
+                if write_per_run_report:
+                    _safe_write_per_run_report(d, csv_name=per_run_csv_name)
+                return (d_str, _stamp(rows))
             logger.info(f"existing {existing_csv} is empty; recomputing")
         except Exception as e:
             logger.warning(f"could not reuse {existing_csv}; recomputing: {e}")
@@ -250,6 +287,8 @@ def _process_one_run(
     # If no summary requested but interfaces.csv exists, skip recompute
     if not want_summary and existing_csv.exists() and not force_recompute:
         logger.info(f"reused existing {existing_csv}; skipping recompute")
+        if write_per_run_report:
+            _safe_write_per_run_report(d, csv_name=per_run_csv_name)
         return (d_str, [])
 
     out_path = process(
@@ -264,6 +303,9 @@ def _process_one_run(
         interface_residues=interface_residues,
     )
 
+    if write_per_run_report and out_path is not None:
+        _safe_write_per_run_report(d, csv_name=per_run_csv_name)
+
     if want_summary and out_path is not None:
         try:
             rows = _read_csv_rows(Path(out_path))
@@ -272,6 +314,17 @@ def _process_one_run(
             logger.error(f"failed reading {out_path} for aggregation: {e}")
 
     return (d_str, [])
+
+
+def _safe_write_per_run_report(run_dir: Path, *, csv_name: str = "interfaces.csv") -> None:
+    """Generate report.pdf next to the per-run CSV, swallowing import/runtime errors."""
+    try:
+        # Import here so a missing matplotlib backend, etc., never blocks scoring.
+        from .report import generate_per_run_report
+
+        generate_per_run_report(run_dir, csv_name=csv_name)
+    except Exception as e:  # pragma: no cover - defensive
+        logger.warning(f"per-run report failed for {run_dir}: {e}")
 
 
 def process_many(
@@ -288,6 +341,7 @@ def process_many(
     skip_pae_png: bool = False,
     skip_biophysical_scores: bool = False,
     interface_residues: bool = False,
+    write_per_run_report: bool = False,
 ) -> Path | None:
     """
     Process one or more directories. Optionally recurse into nested directories
@@ -361,6 +415,7 @@ def process_many(
                     skip_pae_png,
                     skip_biophysical_scores,
                     interface_residues,
+                    write_per_run_report,
                 )
                 if summary_csv and rows:
                     aggregated_rows.extend(rows)
@@ -385,6 +440,7 @@ def process_many(
                     skip_pae_png,
                     skip_biophysical_scores,
                     interface_residues,
+                    write_per_run_report,
                 )
                 for d in unique_run_dirs
             ]
