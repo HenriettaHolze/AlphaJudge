@@ -72,7 +72,8 @@ def process(
     per_run_csv_name: str = "interfaces.csv",
     skip_pae_png: bool = False,
     skip_biophysical_scores: bool = False,
-) -> Path | None:
+    interface_residues: bool = False,
+) -> Path:
     d = Path(directory)
     parser = pick_parser(d)
     run = parser.parse_run(d)
@@ -129,6 +130,13 @@ def process(
                     "interface_ipSAE": iface.ipsae(),
                     "interface_LIS": iface.lis(),
                 }
+                
+                # Add interface residue lists if requested
+                if interface_residues:
+                    row_data.update({
+                        "interface_chain1_residues": iface.get_chain1_residues_str(),
+                        "interface_chain2_residues": iface.get_chain2_residues_str(),
+                    })
                 
                 # Add expensive metrics only if not skipped
                 if not skip_biophysical_scores:
@@ -217,10 +225,11 @@ def _process_one_run(
     per_run_csv_name: str,
     skip_pae_png: bool,
     skip_biophysical_scores: bool,
+    interface_residues: bool,
 ) -> tuple[str, list[dict]]:
     """
     Worker: process a single run dir (or reuse interfaces.csv) and optionally return rows for aggregation.
-    Returns (run_dir, rows_for_summary).
+    Returns (run_dir, interface_rows_for_summary, residue_rows_for_summary).
     """
     d = Path(d_str)
     existing_csv = d / per_run_csv_name
@@ -252,11 +261,13 @@ def _process_one_run(
         per_run_csv_name=per_run_csv_name,
         skip_pae_png=skip_pae_png,
         skip_biophysical_scores=skip_biophysical_scores,
+        interface_residues=interface_residues,
     )
 
     if want_summary and out_path is not None:
         try:
-            return (d_str, _read_csv_rows(Path(out_path)))
+            rows = _read_csv_rows(Path(out_path))
+            return (d_str, rows)
         except Exception as e:
             logger.error(f"failed reading {out_path} for aggregation: {e}")
 
@@ -276,6 +287,7 @@ def process_many(
     per_run_csv_name: str = "interfaces.csv",
     skip_pae_png: bool = False,
     skip_biophysical_scores: bool = False,
+    interface_residues: bool = False,
 ) -> Path | None:
     """
     Process one or more directories. Optionally recurse into nested directories
@@ -348,6 +360,7 @@ def process_many(
                     per_run_csv_name,
                     skip_pae_png,
                     skip_biophysical_scores,
+                    interface_residues,
                 )
                 if summary_csv and rows:
                     aggregated_rows.extend(rows)
@@ -371,6 +384,7 @@ def process_many(
                     per_run_csv_name,
                     skip_pae_png,
                     skip_biophysical_scores,
+                    interface_residues,
                 )
                 for d in unique_run_dirs
             ]

@@ -31,6 +31,11 @@ def main() -> None:
         help="Skip expensive biophysical calculations (hydrogen bonds, salt bridges, disulfides, shape complementarity, buried surface area, solvation energy) to save time",
     )
     p.add_argument(
+        "--interface_residues",
+        action="store_true",
+        help="Add interface_chain1_residues and interface_chain2_residues columns to the output CSV files with comma-separated residue numbers for each interface",
+    )
+    p.add_argument(
         "--per_run_csv_name",
         default="interfaces.csv",
         help="Filename to write inside each processed run directory",
@@ -57,6 +62,7 @@ def main() -> None:
             per_run_csv_name=args.per_run_csv_name,
             skip_pae_png=args.skip_pae_png,
             skip_biophysical_scores=args.skip_biophysical_scores,
+            interface_residues=args.interface_residues,
         )
     else:
         p.error("Provide PATHS")
