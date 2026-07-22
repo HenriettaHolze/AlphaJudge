@@ -308,8 +308,7 @@ def _process_one_run(
 
     if want_summary and out_path is not None:
         try:
-            rows = _read_csv_rows(Path(out_path))
-            return (d_str, rows)
+            return (d_str, _stamp(_read_csv_rows(Path(out_path))))
         except Exception as e:
             logger.error(f"failed reading {out_path} for aggregation: {e}")
 
