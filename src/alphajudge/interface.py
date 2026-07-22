@@ -270,6 +270,30 @@ class Interface:
     def int_solv_en(self) -> float:
         return _pisa_interface_solvation_energy(self.chain1, self.chain2)
 
+    def get_chain1_residues_str(self) -> str:
+        """Return comma-separated list of residue numbers from chain1 in the interface."""
+        if not self._res1:
+            return ""
+        residues = sorted(
+            self._res1,
+            key=lambda r: (r.get_parent().id, r.id[1], r.id[2])  # chain, resseq, icode
+        )
+        return ",".join(
+            f"{r.id[1]}{r.id[2].strip()}" for r in residues
+        )
+
+    def get_chain2_residues_str(self) -> str:
+        """Return comma-separated list of residue numbers from chain2 in the interface."""
+        if not self._res2:
+            return ""
+        residues = sorted(
+            self._res2,
+            key=lambda r: (r.get_parent().id, r.id[1], r.id[2])  # chain, resseq, icode
+        )
+        return ",".join(
+            f"{r.id[1]}{r.id[2].strip()}" for r in residues
+        )
+
     def _get_pairs(self):
         res_pairs: set[tuple[Any, Any]] = set()
         a1, a2, coords1, coords2 = self._contact_atom_data()

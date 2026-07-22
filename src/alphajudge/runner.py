@@ -62,6 +62,7 @@ def process(
     per_run_csv_name: str = "interfaces.csv",
     skip_pae_png: bool = False,
     skip_biophysical_scores: bool = False,
+    interface_residues: bool = False,
 ) -> Path | None:
     d = Path(directory)
     parser = pick_parser(d)
@@ -130,7 +131,14 @@ def process(
                     "interface_cLIS": iface.clis(),
                     "interface_iLIS": iface.ilis(),
                 }
-
+                
+                # Add interface residue lists if requested
+                if interface_residues:
+                    row.update({
+                        "interface_chain1_residues": iface.get_chain1_residues_str(),
+                        "interface_chain2_residues": iface.get_chain2_residues_str(),
+                    })
+                
                 # Add expensive metrics only if not skipped
                 if not skip_biophysical_scores:
                     row.update({
@@ -242,6 +250,7 @@ def _process_one_run(
     per_run_csv_name: str,
     skip_pae_png: bool,
     skip_biophysical_scores: bool,
+    interface_residues: bool,
     write_per_run_report: bool = False,
 ) -> tuple[str, list[dict]]:
     """
@@ -291,6 +300,7 @@ def _process_one_run(
         per_run_csv_name=per_run_csv_name,
         skip_pae_png=skip_pae_png,
         skip_biophysical_scores=skip_biophysical_scores,
+        interface_residues=interface_residues,
     )
 
     if write_per_run_report and out_path is not None:
@@ -298,7 +308,8 @@ def _process_one_run(
 
     if want_summary and out_path is not None:
         try:
-            return (d_str, _stamp(_read_csv_rows(Path(out_path))))
+            rows = _read_csv_rows(Path(out_path))
+            return (d_str, rows)
         except Exception as e:
             logger.error(f"failed reading {out_path} for aggregation: {e}")
 
@@ -329,6 +340,7 @@ def process_many(
     per_run_csv_name: str = "interfaces.csv",
     skip_pae_png: bool = False,
     skip_biophysical_scores: bool = False,
+    interface_residues: bool = False,
     write_per_run_report: bool = False,
 ) -> Path | None:
     """
@@ -402,6 +414,7 @@ def process_many(
                     per_run_csv_name,
                     skip_pae_png,
                     skip_biophysical_scores,
+                    interface_residues,
                     write_per_run_report,
                 )
                 if summary_csv and rows:
@@ -426,6 +439,7 @@ def process_many(
                     per_run_csv_name,
                     skip_pae_png,
                     skip_biophysical_scores,
+                    interface_residues,
                     write_per_run_report,
                 )
                 for d in unique_run_dirs
